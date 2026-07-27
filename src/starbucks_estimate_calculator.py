@@ -1,4 +1,5 @@
 import base64
+import json
 import os
 import shutil
 import subprocess
@@ -289,14 +290,27 @@ class FloorInput:
             if key in self.entries:
                 self.set_entry(key, value if value != 0 else "")
 
-        if data.get("split_toilet"):
-            self.split_toilet.set(True)
-            self.toggle_toilet_split()
+        auto_condiment = bool(data.get("auto_condiment", False))
+        self.auto_condiment.set(auto_condiment)
+        self.auto_condiment_applied = auto_condiment
+        if auto_condiment:
+            self.entries["condiment_bar"].state(["disabled"])
+        else:
+            self.entries["condiment_bar"].state(["!disabled"])
+
+        split_toilet = bool(data.get("split_toilet", False))
+        self.split_toilet.set(split_toilet)
+        if split_toilet:
+            self.toilet_detail_frame.grid(row=3, column=0, columnspan=7, sticky="w", padx=4, pady=4)
+            self.entries["toilet"].state(["disabled"])
             for key in ["men_toilet", "women_toilet", "common_toilet"]:
                 value = data.get(key, 0)
                 self.toilet_entries[key].delete(0, tk.END)
                 if value != 0:
                     self.toilet_entries[key].insert(0, str(value))
+        else:
+            self.toilet_detail_frame.grid_forget()
+            self.entries["toilet"].state(["!disabled"])
 
     def values(self):
         data = {key: self.number(entry) for key, entry in self.entries.items()}
@@ -311,6 +325,7 @@ class FloorInput:
             data["toilet"] = data["men_toilet"] + data["women_toilet"] + data["common_toilet"]
 
         data["split_toilet"] = self.split_toilet.get()
+        data["auto_condiment"] = self.auto_condiment.get()
         return data
 
 
@@ -338,10 +353,10 @@ class EstimateCalculatorApp:
         self.start_year_var = tk.StringVar(value="")
         self.start_month_var = tk.StringVar(value="")
         self.start_day_var = tk.StringVar(value="")
-        self.finish_year_var = tk.StringVar(value="")
+        self.finish_year_var = self.start_year_var
         self.finish_month_var = tk.StringVar(value="")
         self.finish_day_var = tk.StringVar(value="")
-        self.open_year_var = tk.StringVar(value="")
+        self.open_year_var = self.start_year_var
         self.open_month_var = tk.StringVar(value="")
         self.open_day_var = tk.StringVar(value="")
         self.process_vars = {key: tk.BooleanVar(value=False) for key in PROCESS_LABELS}
@@ -386,7 +401,9 @@ class EstimateCalculatorApp:
         file_frame = ttk.Frame(self.root)
         file_frame.pack(fill="x", padx=12, pady=(10, 4))
         ttk.Button(file_frame, text=ko(r"\ud30c\uc77c \uc120\ud0dd"), command=self.select_file).pack(side="left")
-        ttk.Label(file_frame, textvariable=self.selected_file_var, width=90).pack(side="left", padx=8)
+        ttk.Button(file_frame, text=ko(r"\uc791\uc5c5 \uc800\uc7a5"), command=self.save_work).pack(side="left", padx=(6, 0))
+        ttk.Button(file_frame, text=ko(r"\uc791\uc5c5 \ubd88\ub7ec\uc624\uae30"), command=self.load_work).pack(side="left", padx=(6, 0))
+        ttk.Label(file_frame, textvariable=self.selected_file_var, width=70).pack(side="left", padx=8)
 
         info_frame = ttk.Frame(self.root)
         info_frame.pack(fill="x", padx=12, pady=(0, 8))
@@ -421,6 +438,7 @@ class EstimateCalculatorApp:
             self.finish_month_var,
             self.finish_day_var,
             digit_cmd,
+            include_year=False,
         )
         ttk.Label(date_frame, text="   ").pack(side="left")
         self.add_date_inputs(
@@ -430,6 +448,7 @@ class EstimateCalculatorApp:
             self.open_month_var,
             self.open_day_var,
             digit_cmd,
+            include_year=False,
         )
 
         top = ttk.Frame(self.root)
@@ -497,10 +516,11 @@ class EstimateCalculatorApp:
     def validate_digits(self, value):
         return value == "" or value.isdigit()
 
-    def add_date_inputs(self, parent, label, year_var, month_var, day_var, digit_cmd):
+    def add_date_inputs(self, parent, label, year_var, month_var, day_var, digit_cmd, include_year=True):
         ttk.Label(parent, text=label).pack(side="left", padx=(0, 4))
-        ttk.Entry(parent, textvariable=year_var, width=6, validate="key", validatecommand=digit_cmd).pack(side="left")
-        ttk.Label(parent, text=ko(r"\ub144")).pack(side="left", padx=(2, 4))
+        if include_year:
+            ttk.Entry(parent, textvariable=year_var, width=6, validate="key", validatecommand=digit_cmd).pack(side="left")
+            ttk.Label(parent, text=ko(r"\ub144")).pack(side="left", padx=(2, 4))
         ttk.Entry(parent, textvariable=month_var, width=4, validate="key", validatecommand=digit_cmd).pack(side="left")
         ttk.Label(parent, text=ko(r"\uc6d4")).pack(side="left", padx=(2, 4))
         ttk.Entry(parent, textvariable=day_var, width=4, validate="key", validatecommand=digit_cmd).pack(side="left")
@@ -795,6 +815,194 @@ class EstimateCalculatorApp:
             history_file.write(text)
         return history_path
 
+    def build_work_data(self, output_path=""):
+        floors = []
+        for floor_input in self.floor_inputs:
+            floor_data = floor_input.values()
+            floor_data["floor"] = floor_input.floor_no
+            floors.append(floor_data)
+
+        return {
+            "version": 1,
+            "saved_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "source_file": self.selected_file_path,
+            "output_file": output_path,
+            "store": {
+                "name": self.store_name_var.get().strip(),
+                "work_type": self.work_type_var.get().strip(),
+            },
+            "dates": {
+                "start": {
+                    "year": self.start_year_var.get().strip(),
+                    "month": self.start_month_var.get().strip(),
+                    "day": self.start_day_var.get().strip(),
+                },
+                "finish": {
+                    "year": self.finish_year_var.get().strip(),
+                    "month": self.finish_month_var.get().strip(),
+                    "day": self.finish_day_var.get().strip(),
+                },
+                "open": {
+                    "year": self.open_year_var.get().strip(),
+                    "month": self.open_month_var.get().strip(),
+                    "day": self.open_day_var.get().strip(),
+                },
+            },
+            "multiplier": self.multiplier_var.get().strip() or "1",
+            "floors": floors,
+            "processes": {
+                "plumbing": {
+                    "enabled": self.process_vars["plumbing"].get(),
+                    "options": {key: var.get() for key, var in self.plumbing_vars.items()},
+                },
+                "hvac": {
+                    "enabled": self.process_vars["hvac"].get(),
+                    "options": {key: var.get() for key, var in self.hvac_vars.items()},
+                    "counts": {key: var.get().strip() for key, var in self.hvac_count_vars.items()},
+                },
+                "toilet_work": {
+                    "enabled": self.process_vars["toilet_work"].get(),
+                    "options": {key: var.get() for key, var in self.toilet_work_vars.items()},
+                    "counts": {key: var.get().strip() for key, var in self.toilet_count_vars.items()},
+                },
+                "fire": {
+                    "enabled": self.process_vars["fire"].get(),
+                    "options": {key: var.get() for key, var in self.fire_vars.items()},
+                },
+            },
+        }
+
+    def write_work_file(self, path, output_path=""):
+        data = self.build_work_data(output_path)
+        with open(path, "w", encoding="utf-8-sig") as work_file:
+            json.dump(data, work_file, ensure_ascii=False, indent=2)
+        return path
+
+    def set_vars(self, variables, values):
+        if not isinstance(values, dict):
+            return
+        for key, var in variables.items():
+            if key in values:
+                var.set(values[key])
+
+    def apply_work_data(self, data):
+        if not isinstance(data, dict) or data.get("version") != 1:
+            raise ValueError(ko(r"\uc9c0\uc6d0\ud558\uc9c0 \uc54a\ub294 \uc791\uc5c5 \ud30c\uc77c\uc785\ub2c8\ub2e4."))
+
+        store = data.get("store", {})
+        self.store_name_var.set(store.get("name", ""))
+        self.work_type_var.set(store.get("work_type", WORK_TYPES[1]))
+        self.multiplier_var.set(str(data.get("multiplier", "1")))
+
+        dates = data.get("dates", {})
+        date_groups = {
+            "start": (self.start_year_var, self.start_month_var, self.start_day_var),
+            "finish": (self.finish_year_var, self.finish_month_var, self.finish_day_var),
+            "open": (self.open_year_var, self.open_month_var, self.open_day_var),
+        }
+        for key, variables in date_groups.items():
+            values = dates.get(key, {})
+            parts = ("year", "month", "day") if key == "start" else ("month", "day")
+            target_vars = variables if key == "start" else variables[1:]
+            for part, var in zip(parts, target_vars):
+                var.set(str(values.get(part, "")))
+
+        floor_rows = data.get("floors", [])
+        floor_map = {}
+        for row in floor_rows:
+            if not isinstance(row, dict):
+                continue
+            try:
+                floor_no = int(row.get("floor"))
+            except (TypeError, ValueError):
+                continue
+            if 1 <= floor_no <= 4:
+                floor_map[floor_no] = row
+
+        enabled_floors = set(floor_map)
+        enabled_floors.add(1)
+        for floor_no, var in self.floor_checks.items():
+            var.set(floor_no in enabled_floors)
+        self.floor_inputs = []
+        self.floor_inputs_by_no = {}
+        self.rebuild_floors()
+        for floor_no, row in floor_map.items():
+            if floor_no in self.floor_inputs_by_no:
+                self.floor_inputs_by_no[floor_no].load_values(row)
+
+        processes = data.get("processes", {})
+        process_groups = {
+            "plumbing": (self.plumbing_vars, None),
+            "hvac": (self.hvac_vars, self.hvac_count_vars),
+            "toilet_work": (self.toilet_work_vars, self.toilet_count_vars),
+            "fire": (self.fire_vars, None),
+        }
+        for key, (option_vars, count_vars) in process_groups.items():
+            process_data = processes.get(key, {})
+            self.process_vars[key].set(bool(process_data.get("enabled", False)))
+            self.set_vars(option_vars, process_data.get("options", {}))
+            if count_vars is not None:
+                self.set_vars(count_vars, process_data.get("counts", {}))
+        self.refresh_process_details()
+
+        source_path = str(data.get("source_file", "") or "")
+        missing_source = ""
+        if source_path and os.path.isfile(source_path):
+            self.selected_file_path = source_path
+            self.selected_file_var.set(source_path)
+        else:
+            self.selected_file_path = ""
+            missing_source = source_path
+            if source_path:
+                self.selected_file_var.set(
+                    ko(r"\uc6d0\ubcf8 \ud30c\uc77c\uc744 \ub2e4\uc2dc \uc120\ud0dd\ud574\uc8fc\uc138\uc694: ") + source_path
+                )
+            else:
+                self.selected_file_var.set(ko(r"\uc120\ud0dd\ub41c \ud30c\uc77c \uc5c6\uc74c"))
+
+        self.update_results()
+        return missing_source
+
+    def save_work(self):
+        try:
+            initial_dir = os.path.dirname(self.selected_file_path) if self.selected_file_path else os.getcwd()
+            initial_name = safe_filename(self.store_name_var.get().strip() or ko(r"\uc791\uc5c5"))
+            path = filedialog.asksaveasfilename(
+                title=ko(r"\uc791\uc5c5 \uc800\uc7a5"),
+                initialdir=initial_dir,
+                initialfile=initial_name + ".json",
+                defaultextension=".json",
+                filetypes=[("JSON work files", "*.json"), ("All files", "*.*")],
+            )
+            if not path:
+                return
+            self.write_work_file(path)
+            messagebox.showinfo(ko(r"\uc791\uc5c5 \uc800\uc7a5 \uc644\ub8cc"), path)
+        except Exception as exc:
+            messagebox.showerror(ko(r"\uc624\ub958"), str(exc))
+
+    def load_work(self):
+        path = filedialog.askopenfilename(
+            title=ko(r"\uc791\uc5c5 \ubd88\ub7ec\uc624\uae30"),
+            filetypes=[("JSON work files", "*.json"), ("All files", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            with open(path, "r", encoding="utf-8-sig") as work_file:
+                data = json.load(work_file)
+            missing_source = self.apply_work_data(data)
+            message = ko(r"\uc791\uc5c5 \uc815\ubcf4\ub97c \ubd88\ub7ec\uc654\uc2b5\ub2c8\ub2e4.") + f"\n\n{path}"
+            if missing_source:
+                message += (
+                    "\n\n"
+                    + ko(r"\uc6d0\ubcf8 \uc5d1\uc140 \ud30c\uc77c\uc744 \ucc3e\uc744 \uc218 \uc5c6\uc2b5\ub2c8\ub2e4. ")
+                    + ko(r"\ud30c\uc77c \uc120\ud0dd \ubc84\ud2bc\uc73c\ub85c \ub2e4\uc2dc \uc120\ud0dd\ud574\uc8fc\uc138\uc694.")
+                )
+            messagebox.showinfo(ko(r"\uc791\uc5c5 \ubd88\ub7ec\uc624\uae30 \uc644\ub8cc"), message)
+        except Exception as exc:
+            messagebox.showerror(ko(r"\uc624\ub958"), str(exc))
+
     def select_file(self):
         file_path = filedialog.askopenfilename(
             title=ko(r"\ud30c\uc77c \uc120\ud0dd"),
@@ -822,7 +1030,10 @@ class EstimateCalculatorApp:
 
         try:
             start_text, finish_text, open_text, duration_days = self.construction_dates()
-            folder = os.path.dirname(file_path)
+            source_folder = os.path.dirname(file_path)
+            folder_name = f"{datetime.now().strftime('%Y%m%d')}_{safe_filename(store_name)}"
+            folder = os.path.join(source_folder, folder_name)
+            os.makedirs(folder, exist_ok=True)
             base_name = os.path.splitext(os.path.basename(file_path))[0]
             output_base = base_name.replace("0000", safe_filename(store_name))
             output_path = os.path.join(folder, output_base + ".xlsx")
@@ -861,11 +1072,14 @@ class EstimateCalculatorApp:
                 duration_days,
                 totals,
             )
+            work_path = os.path.splitext(history_path)[0] + ".json"
+            self.write_work_file(work_path, output_path)
 
             messagebox.showinfo(
                 ko(r"\ub0b4\ubcf4\ub0b4\uae30 \uc644\ub8cc"),
                 ko(r"\ud30c\uc77c\uc774 \uc0dd\uc131\ub418\uc5c8\uc2b5\ub2c8\ub2e4.")
-                + f"\n\n{output_path}\n\n{ko(r'\ud788\uc2a4\ud1a0\ub9ac')}\n{history_path}",
+                + f"\n\n{output_path}\n\n{ko(r'\ud788\uc2a4\ud1a0\ub9ac')}\n{history_path}"
+                + f"\n\n{ko(r'\uc791\uc5c5 \ubcf5\uc6d0 \ud30c\uc77c')}\n{work_path}",
             )
         except Exception as exc:
             messagebox.showerror(ko(r"\uc624\ub958"), str(exc))
